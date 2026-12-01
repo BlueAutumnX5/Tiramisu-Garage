@@ -116,9 +116,9 @@ In `argv`, `{}` is the text typed into the ask dialog, `{*}` is that text split
 on spaces, and `{files}` is the files picked in the KDE file dialog.
 
 Options live in `~/.config/tiramisu-garage/options.conf`. Optional:
-`samsung_serial=…` pins the phone picker's Samsung entry to one adb serial.
-Without it, any adb device whose model says samsung is used. Existing
-`vivo_serial` settings are still read and migrated when the options are saved.
+`phone_serial=…` pins the phone picker's Any Phone entry to one adb serial.
+Without it, the picker matches any online adb device. Existing `samsung_serial`
+and `vivo_serial` settings are still read and migrated when options are saved.
 
 ## Development
 

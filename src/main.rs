@@ -838,8 +838,8 @@ impl App {
             Run::Log => {
                 let phone = if cmd.phone { Some(Phone::from_index(self.opts.phone)) } else { None };
                 let mut env = env;
-                if cmd.phone && !self.opts.samsung_serial.is_empty() {
-                    env.push(("GARAGE_SAMSUNG_SERIAL".into(), self.opts.samsung_serial.clone()));
+                if cmd.phone && !self.opts.phone_serial.is_empty() {
+                    env.push(("GARAGE_PHONE_SERIAL".into(), self.opts.phone_serial.clone()));
                 }
                 let spec = Spec { title: format!("{} · {}", tool.name, cmd.label), glyph: cmd.glyph, argv, env, phone, cols: self.log_geom().6 as u16 };
                 self.start_job(spec);
