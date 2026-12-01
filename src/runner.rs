@@ -18,14 +18,14 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Phone {
     Auto,
-    Vivo,
+    Samsung,
     Redmi,
 }
 
 impl Phone {
     pub fn from_index(i: u8) -> Phone {
         match i {
-            1 => Phone::Vivo,
+            1 => Phone::Samsung,
             2 => Phone::Redmi,
             _ => Phone::Auto,
         }
@@ -33,7 +33,7 @@ impl Phone {
     pub fn label(self) -> &'static str {
         match self {
             Phone::Auto => "Any Phone",
-            Phone::Vivo => "vivo 1910",
+            Phone::Samsung => "Samsung",
             Phone::Redmi => "Redmi Note 8 Pro",
         }
     }
@@ -117,7 +117,7 @@ pub fn shq(s: &str) -> String {
 fn phone_snippet(p: Phone) -> &'static str {
     match p {
         Phone::Auto => "",
-        Phone::Vivo => "S=$(adb devices -l 2>/dev/null | awk -v want=\"$GARAGE_VIVO_SERIAL\" '$2==\"device\" && ((want != \"\" && $1 == want) || /model:vivo/) {print $1; exit}')",
+        Phone::Samsung => "S=$(adb devices -l 2>/dev/null | awk -v want=\"$GARAGE_SAMSUNG_SERIAL\" '$2==\"device\" && ((want != \"\" && $1 == want) || /model:samsung/) {print $1; exit}')",
         Phone::Redmi => "S=$(adb devices -l 2>/dev/null | awk '$2==\"device\" && /device:begonia/ {print $1; exit}')",
     }
 }

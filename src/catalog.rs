@@ -201,7 +201,7 @@ pub fn catalog() -> Vec<Tool> {
             cmds: vec![
                 c(g::STETHOSCOPE, "Health Check", "Battery, storage, RAM, thermals, crashes, Wi-Fi of the connected phone.", &["phone-doctor"], Log).phone(),
                 c(g::CELL_CHECK, "Devices", "Which phones adb can see, and what to do if none.", &["phone-doctor", "devices"], Log),
-                c(g::WIFI, "Wi-Fi: vivo", "Connect the vivo over Wireless debugging (remembers the address).", &["phone-doctor", "wifi", "vivo"], Log),
+                c(g::WIFI, "Wi-Fi: Samsung", "Connect the Samsung over Wireless debugging (remembers the address).", &["phone-doctor", "wifi", "samsung"], Log),
                 c(g::WIFI, "Wi-Fi: Redmi", "Connect the Redmi over Wireless debugging.", &["phone-doctor", "wifi", "redmi"], Log),
                 c(g::WIFI_COG, "Wi-Fi: Other", "Connect any phone over Wi-Fi by address.", &["phone-doctor", "wifi", "{}"], Log)
                     .ask(Text("Phone address", "192.168.1.50:5555", false)),
@@ -235,8 +235,8 @@ pub fn catalog() -> Vec<Tool> {
         },
         Tool {
             glyph: g::LIFEBUOY,
-            name: "Begonia Rescue",
-            blurb: "Fix the scrambled-data-files problem on the Redmi",
+            name: "Phone Rescue",
+            blurb: "Recovery tools for Android system and data problems",
             needs: "begonia-rescue",
             phone_picker: false,
             cmds: vec![
@@ -264,7 +264,7 @@ pub fn catalog() -> Vec<Tool> {
             needs: "vivo-up",
             phone_picker: false,
             cmds: vec![
-                c(g::FLASH, "vivo Up", "After the vivo boots: Shizuku, scrcpy mirror, saverguard watcher.", &["vivo-up"], Log),
+                c(g::FLASH, "Samsung Up", "After the Samsung boots: Shizuku, scrcpy mirror, saverguard watcher.", &["vivo-up"], Log),
                 c(g::MONITOR, "Redmi Desktop", "Redmi as a desktop on a scrcpy virtual display.", &["phone-desktop"], Launch),
                 c(g::MONITOR, "Redmi Freeform", "Same, with floating windows.", &["phone-desktop", "--freeform"], Launch),
                 c(g::CLOSE_CIRCLE, "Dock Off", "Switch Smart Dock off if the cable was pulled mid-session.", &["phone-desktop", "--dock-off"], Log),

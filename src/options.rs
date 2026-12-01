@@ -11,13 +11,13 @@ pub struct Options {
     /// false = quick transitions
     pub anim_full: bool,
     pub fullscreen: bool,
-    /// 0 any, 1 vivo, 2 redmi
+    /// 0 any, 1 Samsung, 2 Redmi
     pub phone: u8,
     /// log text size in virtual px, 12..=24
     pub log_size: u8,
-    /// adb serial of the vivo, for the phone picker over USB (optional:
-    /// without it the picker matches any adb device whose model says vivo)
-    pub vivo_serial: String,
+    /// adb serial of the Samsung, for the phone picker over USB (optional:
+    /// without it the picker matches any adb device whose model says samsung)
+    pub samsung_serial: String,
     /// "N commands inside" under a tool on the main menu
     pub show_count: bool,
     /// the description line under the selected item
@@ -30,7 +30,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { sound: true, volume: 6, spin: true, anim_full: true, fullscreen: false, phone: 0, log_size: 16, vivo_serial: String::new(), show_count: false, show_desc: false, show_tags: false, show_hints: false }
+        Options { sound: true, volume: 6, spin: true, anim_full: true, fullscreen: false, phone: 0, log_size: 16, samsung_serial: String::new(), show_count: false, show_desc: false, show_tags: false, show_hints: false }
     }
 }
 
@@ -62,7 +62,7 @@ impl Options {
                 "show_desc" => o.show_desc = b,
                 "show_tags" => o.show_tags = b,
                 "show_hints" => o.show_hints = b,
-                "vivo_serial" => o.vivo_serial = v.chars().filter(|c| c.is_ascii_alphanumeric() || ".:-_".contains(*c)).collect(),
+                "samsung_serial" | "vivo_serial" => o.samsung_serial = v.chars().filter(|c| c.is_ascii_alphanumeric() || ".:-_".contains(*c)).collect(),
                 _ => {}
             }
         }
@@ -75,8 +75,8 @@ impl Options {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "# Tiramisu Garage options (written by the app)\nsound={}\nvolume={}\nspin={}\nanim_full={}\nfullscreen={}\nphone={}\nlog_size={}\nvivo_serial={}\nshow_count={}\nshow_desc={}\nshow_tags={}\nshow_hints={}\n",
-            self.sound as u8, self.volume, self.spin as u8, self.anim_full as u8, self.fullscreen as u8, self.phone, self.log_size, self.vivo_serial, self.show_count as u8, self.show_desc as u8, self.show_tags as u8, self.show_hints as u8
+            "# Tiramisu Garage options (written by the app)\nsound={}\nvolume={}\nspin={}\nanim_full={}\nfullscreen={}\nphone={}\nlog_size={}\nsamsung_serial={}\nshow_count={}\nshow_desc={}\nshow_tags={}\nshow_hints={}\n",
+            self.sound as u8, self.volume, self.spin as u8, self.anim_full as u8, self.fullscreen as u8, self.phone, self.log_size, self.samsung_serial, self.show_count as u8, self.show_desc as u8, self.show_tags as u8, self.show_hints as u8
         );
         let _ = std::fs::write(p, text);
     }

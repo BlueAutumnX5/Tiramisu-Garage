@@ -19,7 +19,7 @@ uses no game assets.
 ## What's inside
 
 - **Main menu:** one icon per tool (Safe Update, Performance, Phone Doctor,
-  Battery Check, Begonia Rescue, Phone Link, Hotspot, Patient Bay, Local AI,
+  Battery Check, Phone Rescue, Phone Link, Hotspot, Patient Bay, Local AI,
   Media Lab, Paint Shop, Options).
 - **Enter on a tool** opens a second carousel with that tool's sub-commands,
   e.g. `safe-update check / post / fix-dkms / after-reboot / …`.
@@ -116,8 +116,9 @@ In `argv`, `{}` is the text typed into the ask dialog, `{*}` is that text split
 on spaces, and `{files}` is the files picked in the KDE file dialog.
 
 Options live in `~/.config/tiramisu-garage/options.conf`. Optional:
-`vivo_serial=…` pins the phone picker's "vivo" entry to one adb serial.
-Without it, any adb device whose model says vivo is used.
+`samsung_serial=…` pins the phone picker's Samsung entry to one adb serial.
+Without it, any adb device whose model says samsung is used. Existing
+`vivo_serial` settings are still read and migrated when the options are saved.
 
 ## Development
 
