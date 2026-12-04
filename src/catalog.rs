@@ -47,6 +47,9 @@ pub struct Cmd {
     pub phone: bool,
     /// Extra environment for this command.
     pub env: &'static [(&'static str, &'static str)],
+    /// Root work that must never be cut off (system update): keys go straight
+    /// to it, a password prompt gets a hidden field, quitting is refused.
+    pub guarded: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -62,12 +65,16 @@ pub struct Tool {
 }
 
 const fn c(glyph: char, label: &'static str, desc: &'static str, argv: &'static [&'static str], run: Run) -> Cmd {
-    Cmd { glyph, label, desc, argv, run, confirm: None, ask: Ask::None, phone: false, env: &[] }
+    Cmd { glyph, label, desc, argv, run, confirm: None, ask: Ask::None, phone: false, env: &[], guarded: false }
 }
 
 impl Cmd {
     const fn confirm(mut self, q: &'static str) -> Self {
         self.confirm = Some(q);
+        self
+    }
+    const fn guarded(mut self) -> Self {
+        self.guarded = true;
         self
     }
     const fn ask(mut self, a: Ask) -> Self {
@@ -162,11 +169,13 @@ pub fn catalog() -> Vec<Tool> {
             phone_picker: false,
             cmds: vec![
                 c(g::SHIELD_CHECK, "Pre-Flight Check", "Is it safe to start updating? Changes nothing.", &["safe-update", "check"], Log),
-                c(g::ARCH, "Full Guided Update", "check, then arch-update (logged), then post-check. Opens Konsole: it needs your password.", &["safe-update"], Terminal)
-                    .confirm("Start the full guided update in Konsole?"),
+                c(g::ARCH, "Full Guided Update", "check, then arch-update (logged), then post-check. Asks for your password in a hidden field.", &["safe-update"], Log)
+                    .guarded()
+                    .confirm("Start the full guided update?"),
                 c(g::CHECK_CIRCLE, "Post-Update Check", "Explain the last update log, DKMS matrix, .pacnew files, reboot verdict.", &["safe-update", "post"], Log),
-                c(g::CHIP, "Fix DKMS", "Rebuild any DKMS module missing for an installed kernel. Opens Konsole (root).", &["safe-update", "fix-dkms"], Terminal)
-                    .confirm("Rebuild missing DKMS modules in Konsole?"),
+                c(g::CHIP, "Fix DKMS", "Rebuild any DKMS module missing for an installed kernel (asks for your password).", &["safe-update", "fix-dkms"], Log)
+                    .guarded()
+                    .confirm("Rebuild missing DKMS modules?"),
                 c(g::RESTART, "After Reboot", "Health check after booting into the updated system.", &["safe-update", "after-reboot"], Log),
                 c(g::FILE_SEARCH, "Explain Log", "Translate the errors in today's update log into plain words.", &["safe-update", "explain"], Log),
                 c(g::LIFEBUOY, "Rescue Guide", "What to do if the laptop won't boot or the desktop is broken.", &["safe-update", "rescue"], Log)
@@ -367,6 +376,9 @@ pub fn tags(cmd: &Cmd) -> Vec<&'static str> {
         Run::Launch => t.push("APP"),
         Run::Native(_) => t.push("BUILT-IN"),
         Run::Log => {}
+    }
+    if cmd.guarded {
+        t.push("ROOT");
     }
     if cmd.confirm.is_some() {
         t.push("ASKS FIRST");

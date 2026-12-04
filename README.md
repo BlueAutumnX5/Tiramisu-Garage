@@ -55,7 +55,14 @@ uses no game assets.
 - **Log**: inside the garage. The script gets a real pseudo-terminal through
   util-linux `script`, so colours, `\r` progress lines and `read` prompts behave
   as in a terminal. Type an answer and press Enter to reply to a `[y/N]` prompt.
-- **Konsole**: anything that needs `sudo` or is a full TUI.
+- **Guarded jobs** (Safe Update's full update and Fix DKMS) also run in the
+  log, with three extras: keys go straight to the job like in a terminal (so
+  `arch-update`'s single-key questions get exactly one key), a `sudo` password
+  prompt turns the input line into a hidden field that shows only dots, and the
+  garage refuses to quit until the job is done. The job runs in its own session
+  and talks to the garage through a FIFO and a file in `$XDG_RUNTIME_DIR`, so
+  even a crashed garage cannot cut an update off halfway.
+- **Konsole**: anything that is a full-screen TUI.
 - **App**: GUI programs, started detached.
 - **Built-in**: the tuner, the dyno and the options.
 
@@ -126,6 +133,7 @@ and `vivo_serial` settings are still read and migrated when options are saved.
 cargo test                                  # terminal model, quoting, EC/conf parsing, tuner maths
 GARAGE_DEMO=/tmp/shots cargo run            # drives every screen by itself, saves a PNG at each stop
 GARAGE_DEMO=/tmp/shots GARAGE_DEMO_UNTIL=7 cargo run   # stop early
+GARAGE_DEMO=/tmp/shots GARAGE_DEMO_GUARD=fake.sh cargo run  # guarded job: password field, single key, refused quit
 ```
 
 The demo never applies a fan curve. Its tuner edit lives only in memory.

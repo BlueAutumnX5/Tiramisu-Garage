@@ -315,6 +315,16 @@ impl Term {
         }
     }
 
+    /// The text of the line the cursor sits on (where a prompt waits).
+    pub fn cursor_line(&self) -> String {
+        self.lines.get(self.row).map(|l| l.iter().map(|c| c.ch).collect::<String>()).unwrap_or_default().trim_end().to_string()
+    }
+
+    /// Is the job waiting at a password prompt (sudo, sudo-rs, su, passwd)?
+    pub fn wants_password(&self) -> bool {
+        is_password_prompt(&self.cursor_line())
+    }
+
     /// Plain text of the whole buffer (for copying).
     pub fn plain(&self) -> String {
         let mut s = String::new();
@@ -326,8 +336,24 @@ impl Term {
     }
 }
 
+/// "[sudo] password for tiramisu:", "Password:", "[sudo: authenticate] Password:"
+pub fn is_password_prompt(line: &str) -> bool {
+    let l = line.trim_end().to_lowercase();
+    l.ends_with(':') && (l.contains("password") || l.contains("passphrase")) && l.len() < 120
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn password_prompts() {
+        use super::is_password_prompt as p;
+        assert!(p("[sudo] password for tiramisu: "));
+        assert!(p("[sudo: authenticate] Password:"));
+        assert!(p("Password:"));
+        assert!(!p("Changing the password policy... done"));
+        assert!(!p("Proceed with installation? [Y/n]"));
+    }
+
     use super::*;
 
     fn text(t: &Term) -> Vec<String> {

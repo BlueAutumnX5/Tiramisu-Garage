@@ -5,13 +5,20 @@
 //! when `[ -t 1 ]`, Python tools stop block-buffering, and a `read -r` prompt
 //! behaves exactly as in Konsole: whatever is typed into the garage's input
 //! line is written to the pty, so the script sees a normal keyboard answer.
+//!
+//! The job is not tied to the garage by pipes: `script` runs in its own
+//! session (`setsid`), reads keys from a FIFO it holds open itself and writes
+//! the terminal output to a file that the garage tails. So even if the garage
+//! crashes or is killed, a running system update carries on to the end
+//! instead of dying halfway with a half-upgraded system.
 
 use crate::term::Term;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
@@ -55,13 +62,21 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
     pub phone: Option<Phone>,
     pub cols: u16,
+    /// A system update (or other root work) that must never be cut off: keys
+    /// go straight to it, and the garage refuses to quit while it runs.
+    pub guarded: bool,
 }
 
 pub struct Job {
     pub spec: Spec,
     pub term: Arc<Mutex<Term>>,
     child: Option<Child>,
-    stdin: Option<ChildStdin>,
+    /// write end of the job's key FIFO
+    stdin: Option<std::fs::File>,
+    /// the FIFO and the output file, removed when the job is dropped
+    files: Vec<PathBuf>,
+    /// tells the tail thread the job has ended (read what is left, then stop)
+    done: Arc<AtomicBool>,
     pub started: f64,
     pub ended: Option<f64>,
     pub state: JobState,
@@ -138,7 +153,19 @@ fn base_env(cmd: &mut Command, extra: &[(String, String)]) {
 impl Job {
     pub fn start(spec: Spec, now: f64) -> Job {
         let term = Arc::new(Mutex::new(Term::new()));
-        let mut job = Job { spec, term, child: None, stdin: None, started: now, ended: None, state: JobState::Running, stop_at: None, killed: 0 };
+        let mut job = Job {
+            spec,
+            term,
+            child: None,
+            stdin: None,
+            files: Vec::new(),
+            done: Arc::new(AtomicBool::new(false)),
+            started: now,
+            ended: None,
+            state: JobState::Running,
+            stop_at: None,
+            killed: 0,
+        };
         job.launch();
         job
     }
@@ -164,35 +191,43 @@ impl Job {
             let mut t = self.term.lock().unwrap();
             t.note(&format!("$ {shown}"), [0x8c, 0x95, 0x99]);
         }
-        let mut cmd = Command::new("script");
-        cmd.args(["-qfec", &line, "/dev/null"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).current_dir(home()).process_group(0);
-        base_env(&mut cmd, &s.env);
-        match cmd.spawn() {
-            Ok(mut child) => {
-                for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)]
-                    .into_iter()
-                    .flatten()
-                {
-                    let term = self.term.clone();
-                    std::thread::spawn(move || {
-                        let mut pipe = pipe;
-                        let mut buf = [0u8; 8192];
-                        loop {
-                            match pipe.read(&mut buf) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => term.lock().unwrap().feed(&buf[..n]),
-                            }
-                        }
-                    });
-                }
-                self.stdin = child.stdin.take();
-                self.child = Some(child);
-            }
-            Err(e) => {
-                self.state = JobState::Failed(format!("could not start: {e}"));
-                self.term.lock().unwrap().note(&format!("could not start `script`: {e}"), [0xff, 0x5c, 0x3d]);
-            }
+        if let Err(e) = self.spawn(&line) {
+            self.state = JobState::Failed(format!("could not start: {e}"));
+            self.term.lock().unwrap().note(&format!("could not start the job: {e}"), [0xff, 0x5c, 0x3d]);
         }
+    }
+
+    /// Start `script` detached: keys come from a FIFO, output goes to a file.
+    fn spawn(&mut self, line: &str) -> Result<(), String> {
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = job_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let id = format!("{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+        let fifo = dir.join(format!("job-{id}.keys"));
+        let out = dir.join(format!("job-{id}.out"));
+        let _ = std::fs::remove_file(&fifo);
+        let ok = Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            return Err("mkfifo failed".into());
+        }
+        std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        self.files = vec![fifo.clone(), out.clone()];
+        // The child opens the FIFO read+write, so it never sees end-of-file on
+        // its keyboard even when the garage (the only other writer) is gone.
+        let keys_rw = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).map_err(|e| e.to_string())?;
+        // `setsid` execs straight into `script` (same pid) in a new session
+        let mut cmd = Command::new("setsid");
+        cmd.arg("script").args(["-qfec", line]).arg(&out).stdin(keys_rw).stdout(Stdio::null()).stderr(Stdio::null()).current_dir(home());
+        base_env(&mut cmd, &self.spec.env);
+        let child = cmd.spawn().map_err(|e| format!("script: {e}"))?;
+        // our own write end for the keys typed in the garage
+        self.stdin = std::fs::OpenOptions::new().write(true).open(&fifo).ok();
+        self.child = Some(child);
+        let term = self.term.clone();
+        let done = self.done.clone();
+        std::thread::spawn(move || tail(&out, &term, &done));
+        Ok(())
     }
 
     pub fn stopped_by_user(&self) -> bool {
@@ -229,12 +264,14 @@ impl Job {
                 self.state = JobState::Exited(code);
                 self.ended = Some(now);
                 self.stdin = None;
+                self.done.store(true, Ordering::Relaxed);
                 true
             }
             Ok(None) => false,
             Err(e) => {
                 self.state = JobState::Failed(e.to_string());
                 self.ended = Some(now);
+                self.done.store(true, Ordering::Relaxed);
                 true
             }
         }
@@ -242,9 +279,15 @@ impl Job {
 
     /// Type a line into the job (the pty echoes it back into the log).
     pub fn send_line(&mut self, text: &str) {
+        self.send_raw(text.as_bytes());
+        self.send_raw(b"\r");
+    }
+
+    /// Raw key bytes, exactly as a terminal would send them (Enter is \r,
+    /// Backspace is 0x7f): for programs that read single keys.
+    pub fn send_raw(&mut self, bytes: &[u8]) {
         if let Some(stdin) = self.stdin.as_mut() {
-            let _ = stdin.write_all(text.as_bytes());
-            let _ = stdin.write_all(b"\n");
+            let _ = stdin.write_all(bytes);
             let _ = stdin.flush();
         }
     }
@@ -271,8 +314,15 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
         if let Some(mut child) = self.child.take() {
             if let Ok(None) = child.try_wait() {
+                if self.spec.guarded {
+                    // never cut a system update off, not even while unwinding
+                    // from a crash: leave it running and its files in place
+                    std::mem::forget(child);
+                    return;
+                }
                 let _ = Command::new("kill").args(["-TERM", &format!("-{}", child.id())]).status();
             }
             // reap in the background so no zombie is left behind
@@ -280,7 +330,79 @@ impl Drop for Job {
                 let _ = child.wait();
             });
         }
+        for f in &self.files {
+            let _ = std::fs::remove_file(f);
+        }
     }
+}
+
+/// Where job FIFOs and output files live: private to this user.
+fn job_dir() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(d) => PathBuf::from(d).join("tiramisu-garage"),
+        None => std::env::temp_dir().join(format!("tiramisu-garage-{}", std::process::id())),
+    }
+}
+
+/// At start-up: remove the files of jobs that outlived an earlier garage
+/// (a guarded update keeps running when the garage dies) and have finished
+/// since. A job still running leaves no "Script done" line and is kept.
+pub fn sweep_finished_jobs() {
+    let Ok(rd) = std::fs::read_dir(job_dir()) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map(|x| x == "out").unwrap_or(false) {
+            let finished = std::fs::read(&p).map(|b| find(&b, b"\nScript done on ").is_some()).unwrap_or(false);
+            if finished {
+                let _ = std::fs::remove_file(p.with_extension("keys"));
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Follow `script`'s output file into the terminal model. The file starts
+/// with a "Script started on …" line and ends with "Script done on …"; both
+/// are dropped.
+fn tail(path: &std::path::Path, term: &Arc<Mutex<Term>>, done: &AtomicBool) {
+    let Ok(mut f) = std::fs::File::open(path) else { return };
+    let mut buf = [0u8; 8192];
+    let mut header = true;
+    let mut last_round = false;
+    loop {
+        let n = f.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            if last_round {
+                return;
+            }
+            // read once more after the job ended, to catch its last output
+            last_round = done.load(Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(if last_round { 120 } else { 25 }));
+            continue;
+        }
+        let mut chunk = &buf[..n];
+        if header {
+            match chunk.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    chunk = &chunk[i + 1..];
+                    header = false;
+                }
+                None => continue,
+            }
+        }
+        if let Some(i) = find(chunk, b"\nScript done on ") {
+            chunk = &chunk[..i + 1];
+        } else if chunk.starts_with(b"Script done on ") {
+            chunk = &[];
+        }
+        if !chunk.is_empty() {
+            term.lock().unwrap().feed(chunk);
+        }
+    }
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Start a detached GUI program.

@@ -270,6 +270,13 @@ enum DStep {
     JobDone,
     /// a short OK-only note
     Note(&'static str),
+    /// start a guarded job running the script in GARAGE_DEMO_GUARD
+    GuardJob,
+    /// type characters through the real keyboard path
+    Type(&'static str),
+    /// raw bytes to the job (keys the demo cannot press, like Enter)
+    Raw(&'static str),
+    AskQuit,
     Quit,
 }
 
@@ -368,7 +375,24 @@ impl Demo {
             (38.0, Shot("26-ok-only-dialog")),
             (38.3, Quit),
         ];
-        let steps = if std::env::var("GARAGE_DEMO_HOLD").is_ok() {
+        let steps = if std::env::var("GARAGE_DEMO_GUARD").is_ok() {
+            // guarded-job test: password field, single key, refused quit,
+            // then the garage exits while the job keeps running
+            vec![
+                (0.8, GuardJob),
+                (2.0, Shot("g1-password-prompt")),
+                (2.2, Type("secret1")),
+                (2.6, Shot("g2-password-dots")),
+                (2.8, Raw("\r")),
+                (3.6, Shot("g3-single-key")),
+                (3.8, Type("y")),
+                (5.2, Shot("g4-after-key")),
+                (5.4, AskQuit),
+                (5.9, Shot("g5-quit-refused")),
+                (6.1, DialogNo),
+                (6.4, Quit),
+            ]
+        } else if std::env::var("GARAGE_DEMO_HOLD").is_ok() {
             // hold-key stress test: hold Right, then Left, on the main menu and in Phone Doctor
             vec![
                 (1.0, Hold(1)),
@@ -545,6 +569,28 @@ impl App {
                 DStep::TunerEsc => self.back(),
                 DStep::Grab(dx, dy) => self.scene.grab(vec2(dx, dy), now),
                 DStep::JobDone => self.job_done_dialog("Pre-Flight Check", true),
+                DStep::GuardJob => {
+                    let script = std::env::var("GARAGE_DEMO_GUARD").unwrap_or_default();
+                    let spec = Spec {
+                        title: "Safe Update · Full Guided Update (demo)".into(),
+                        glyph: '\u{F08C7}',
+                        argv: vec!["bash".into(), script],
+                        env: Vec::new(),
+                        phone: None,
+                        cols: self.log_geom().6 as u16,
+                        guarded: true,
+                    };
+                    self.start_job(spec);
+                    self.go(Nav::Push(Screen::Log));
+                }
+                DStep::Type(t) => self.chars.extend(t.chars()),
+                DStep::Raw(b) => {
+                    if let Some(j) = self.job.as_mut() {
+                        j.send_raw(b.as_bytes());
+                    }
+                    self.log_input.clear();
+                }
+                DStep::AskQuit => self.ask_quit(),
                 DStep::Note(t) => self.dialog = Some(Dialog::Message { text: t.into(), opened: now }),
                 DStep::OptDown => {
                     self.opt_sel = (self.opt_sel + 1) % OPT_ROWS.len();
@@ -797,6 +843,11 @@ impl App {
             }
             p.confirmed = true;
         }
+        if cmd.run == Run::Log && self.guarded_running() {
+            let old = self.job.as_ref().unwrap().spec.title.clone();
+            self.dialog = Some(Dialog::Message { text: format!("“{old}” is still running. Let it finish before starting another job."), opened: now });
+            return;
+        }
         if cmd.run == Run::Log && self.job.as_ref().map(|j| j.running()).unwrap_or(false) {
             let old = self.job.as_ref().unwrap().spec.title.clone();
             self.dialog = Some(Dialog::Confirm { text: format!("Stop “{old}” and start this one?"), yes: false, action: DAction::ReplaceJob(p), opened: now });
@@ -841,7 +892,7 @@ impl App {
                 if cmd.phone && !self.opts.phone_serial.is_empty() {
                     env.push(("GARAGE_PHONE_SERIAL".into(), self.opts.phone_serial.clone()));
                 }
-                let spec = Spec { title: format!("{} · {}", tool.name, cmd.label), glyph: cmd.glyph, argv, env, phone, cols: self.log_geom().6 as u16 };
+                let spec = Spec { title: format!("{} · {}", tool.name, cmd.label), glyph: cmd.glyph, argv, env, phone, cols: self.log_geom().6 as u16, guarded: cmd.guarded };
                 self.start_job(spec);
                 if self.screen() != Screen::Log {
                     self.go(Nav::Push(Screen::Log));
@@ -891,7 +942,11 @@ impl App {
                 self.fx(Fx::Back);
                 self.go(Nav::Pop);
             }
-            DAction::Quit => self.quit = true,
+            DAction::Quit => {
+                if !self.guarded_running() {
+                    self.quit = true;
+                }
+            }
         }
     }
 
@@ -1002,8 +1057,35 @@ impl App {
         }
     }
 
+    /// A system update (or other guarded root job) is running right now.
+    fn guarded_running(&self) -> bool {
+        self.job.as_ref().map(|j| j.running() && j.spec.guarded).unwrap_or(false)
+    }
+
+    /// "Stop it?" for the running job; a guarded one says what is at stake.
+    fn ask_stop(&mut self) {
+        self.fx(Fx::Accept);
+        let title = self.job.as_ref().map(|j| j.spec.title.clone()).unwrap_or_default();
+        let text = if self.guarded_running() {
+            format!("Stop “{title}”? Stopping an update halfway can break the system.")
+        } else {
+            format!("Stop “{title}”?")
+        };
+        self.dialog = Some(Dialog::Confirm { text, yes: false, action: DAction::StopJob, opened: self.now() });
+    }
+
     fn ask_quit(&mut self) {
         self.fx(Fx::Accept);
+        if self.guarded_running() {
+            // the update survives the garage closing, but nobody could answer
+            // its prompts any more; so the garage stays until it is done
+            let title = self.job.as_ref().map(|j| j.spec.title.clone()).unwrap_or_default();
+            self.dialog = Some(Dialog::Message {
+                text: format!("“{title}” is still running. The garage stays open until it finishes, so you can answer its questions."),
+                opened: self.now(),
+            });
+            return;
+        }
         let text = if self.job.as_ref().map(|j| j.running()).unwrap_or(false) {
             "A job is still running. Stop it and leave the garage?".to_string()
         } else {
@@ -1094,6 +1176,65 @@ impl App {
         }
     }
 
+    /// Keys for a guarded job (the system update): every key goes straight
+    /// to it like in a real terminal, because arch-update reads single keys
+    /// and a stray Enter would answer its next question. At a password
+    /// prompt the input line only shows dots; the password itself is written
+    /// to the job and kept nowhere.
+    fn live_keys(&mut self, ctrl: bool) {
+        let secret = self.job.as_ref().map(|j| j.term.lock().unwrap().wants_password()).unwrap_or(false);
+        if !secret {
+            self.log_input.clear();
+        }
+        let mut out: Vec<u8> = Vec::new();
+        if ctrl && is_key_pressed(KeyCode::C) {
+            // Ctrl+C on an update goes through the "are you sure" question
+            self.chars.clear();
+            self.ask_stop();
+            return;
+        }
+        if ctrl && is_key_pressed(KeyCode::V) {
+            if let Some(s) = mq_window::clipboard_get() {
+                let l = s.lines().next().unwrap_or("").to_string();
+                if secret {
+                    self.log_input.extend(l.chars().map(|_| '•'));
+                }
+                out.extend(l.as_bytes());
+            }
+        }
+        for ch in std::mem::take(&mut self.chars) {
+            if !ch.is_control() && !ctrl {
+                let mut b = [0u8; 4];
+                out.extend(ch.encode_utf8(&mut b).as_bytes());
+                if secret {
+                    self.log_input.push('•');
+                }
+            }
+        }
+        if self.rep_pressed(KeyCode::Backspace) {
+            out.push(0x7f);
+            self.log_input.pop();
+        }
+        if is_key_pressed(KeyCode::Tab) {
+            out.push(b'\t');
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+            out.push(b'\r');
+            self.log_input.clear();
+            self.log_follow = true;
+            self.fx(Fx::Tick);
+        }
+        if !out.is_empty() {
+            if let Some(j) = self.job.as_mut() {
+                j.send_raw(&out);
+            }
+            self.log_follow = true;
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            self.ask_stop();
+        }
+    }
+
     fn log_input_keys(&mut self) {
         let now = self.now();
         let running = self.job.as_ref().map(|j| j.running()).unwrap_or(false);
@@ -1136,7 +1277,10 @@ impl App {
             self.log_follow = true;
         }
 
-        if running {
+        let live = running && self.job.as_ref().map(|j| j.spec.guarded).unwrap_or(false);
+        if live {
+            self.live_keys(ctrl);
+        } else if running {
             if ctrl && is_key_pressed(KeyCode::C) {
                 if let Some(j) = self.job.as_mut() {
                     j.stop(now);
@@ -1166,9 +1310,7 @@ impl App {
                 self.fx(Fx::Tick);
             }
             if is_key_pressed(KeyCode::Escape) {
-                self.fx(Fx::Accept);
-                let title = self.job.as_ref().map(|j| j.spec.title.clone()).unwrap_or_default();
-                self.dialog = Some(Dialog::Confirm { text: format!("Stop “{title}”?"), yes: false, action: DAction::StopJob, opened: now });
+                self.ask_stop();
             }
         } else {
             if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Backspace) {
@@ -1732,14 +1874,33 @@ impl App {
             ui.line(ix + 10.0, iy2, ix + iw - 10.0, iy2, 1.0, Color::new(1.0, 1.0, 1.0, 0.15));
             ui.text_with(&ui.mono, "›", tx, iy2 + 27.0, size + 2.0, LIME, Align::Left);
             let px = tx + cw * 2.0;
-            if self.log_input.is_empty() {
-                ui.text("type an answer for the script (y / n …) and press Enter", px, iy2 + 26.0, 18.0, Color::new(0.6, 0.63, 0.64, 0.8), Align::Left);
+            let (guarded, secret) = self
+                .job
+                .as_ref()
+                .map(|j| (j.spec.guarded, j.spec.guarded && j.term.lock().unwrap().wants_password()))
+                .unwrap_or((false, false));
+            let hint = Color::new(0.6, 0.63, 0.64, 0.8);
+            if secret {
+                ui.text("PASSWORD", px, iy2 + 26.0, 18.0, AMBER, Align::Left);
+                let dx = px + ui.measure("PASSWORD", 18.0) + 14.0;
+                ui.text_with(&ui.mono, &self.log_input, dx, iy2 + 27.0, size, TXT, Align::Left);
+                if self.log_input.is_empty() {
+                    ui.text("hidden, sent straight to sudo, never saved; Enter when done", dx, iy2 + 26.0, 18.0, hint, Align::Left);
+                }
+            } else if guarded {
+                ui.text("keys go straight to the update, like in a terminal: answer its questions (Enter, y, n …)", px, iy2 + 26.0, 18.0, hint, Align::Left);
+            } else if self.log_input.is_empty() {
+                ui.text("type an answer for the script (y / n …) and press Enter", px, iy2 + 26.0, 18.0, hint, Align::Left);
             } else {
                 ui.text_with(&ui.mono, &self.log_input, px, iy2 + 27.0, size, TXT, Align::Left);
             }
-            if (now * 2.0).fract() < 0.55 {
-                let cx = px + self.log_input.chars().count() as f32 * cw;
-                ui.rect(cx, iy2 + 10.0, 2.0, size + 4.0, LIME);
+            let caret = if secret {
+                px + ui.measure("PASSWORD", 18.0) + 14.0 + self.log_input.chars().count() as f32 * cw
+            } else {
+                px + self.log_input.chars().count() as f32 * cw
+            };
+            if (!guarded || secret) && (now * 2.0).fract() < 0.55 {
+                ui.rect(caret, iy2 + 10.0, 2.0, size + 4.0, LIME);
             }
         }
     }
@@ -1918,16 +2079,17 @@ impl App {
             FAct::SendAnswer => {
                 let line = std::mem::take(&mut self.log_input);
                 if let Some(j) = self.job.as_mut() {
-                    j.send_line(&line);
+                    if j.spec.guarded {
+                        // live keys already went out; the field only holds dots
+                        j.send_raw(b"\r");
+                    } else {
+                        j.send_line(&line);
+                    }
                 }
                 self.log_follow = true;
                 self.fx(Fx::Tick);
             }
-            FAct::Stop => {
-                self.fx(Fx::Accept);
-                let title = self.job.as_ref().map(|j| j.spec.title.clone()).unwrap_or_default();
-                self.dialog = Some(Dialog::Confirm { text: format!("Stop “{title}”?"), yes: false, action: DAction::StopJob, opened: now });
-            }
+            FAct::Stop => self.ask_stop(),
             FAct::RunAgain => {
                 if let Some(spec) = self.job.as_ref().map(|j| j.spec.clone()) {
                     self.fx(Fx::Accept);
@@ -2230,6 +2392,7 @@ async fn main() {
         set_fullscreen(true);
     }
     prevent_quit();
+    runner::sweep_finished_jobs();
     let seal = alpha_seal();
     let mut app = App {
         ui: Ui::new(font, black, mono),
