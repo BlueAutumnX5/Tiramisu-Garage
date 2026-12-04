@@ -55,11 +55,13 @@ uses no game assets.
 - **Log**: inside the garage. The script gets a real pseudo-terminal through
   util-linux `script`, so colours, `\r` progress lines and `read` prompts behave
   as in a terminal. Type an answer and press Enter to reply to a `[y/N]` prompt.
-- **Guarded jobs** (Safe Update's full update and Fix DKMS) also run in the
-  log, with three extras: keys go straight to the job like in a terminal (so
-  `arch-update`'s single-key questions get exactly one key), a `sudo` password
-  prompt turns the input line into a hidden field that shows only dots, and the
-  garage refuses to quit until the job is done. The job runs in its own session
+- **The input line** under the log is where you always type. The garage reads
+  the job's terminal mode to know what it waits for: a normal answer is sent on
+  Enter; a `sudo` password prompt (echo off) shows only dots; a single-key
+  question (`read -n 1`, as `arch-update` uses) gets each key at once, so no
+  stray Enter answers the next question.
+- **Guarded jobs** (Safe Update's full update and Fix DKMS) run in the log too;
+  Ctrl+C asks first and the garage refuses to quit until the job is done. The job runs in its own session
   and talks to the garage through a FIFO and a file in `$XDG_RUNTIME_DIR`, so
   even a crashed garage cannot cut an update off halfway.
 - **Konsole**: anything that is a full-screen TUI.

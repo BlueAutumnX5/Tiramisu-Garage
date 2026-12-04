@@ -6,6 +6,7 @@ description = "One launcher for all of Tiramisu's workshop scripts, dressed as a
 
 [dependencies]
 macroquad = { version = "0.4.16", features = ["audio"] }
+libc = "0.2"
 
 [profile.dev.package."*"]
 opt-level = 2

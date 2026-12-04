@@ -22,7 +22,7 @@ use draw::{AMBER, Align, LIME, LIME_DIM, RED, TXT, TXT_DIM, Ui, hit, ico};
 use macroquad::miniquad::window as mq_window;
 use macroquad::prelude::*;
 use options::Options;
-use runner::{Job, JobState, Phone, Spec};
+use runner::{Job, JobState, Phone, Spec, TtyMode};
 use sound::{Fx, Sfx};
 use std::sync::mpsc::Receiver;
 
@@ -224,6 +224,8 @@ struct App {
     scene: scene::Scene,
     /// last mouse position while the middle button holds the turntable
     grab_last: Option<Vec2>,
+    /// what the running job's terminal waits for (read every frame on the Log screen)
+    tty_mode: TtyMode,
     dim: Spring,
     toast: Option<(String, f64, Color)>,
     picker: Option<(Receiver<Option<Vec<String>>>, Pending)>,
@@ -274,8 +276,8 @@ enum DStep {
     GuardJob,
     /// type characters through the real keyboard path
     Type(&'static str),
-    /// raw bytes to the job (keys the demo cannot press, like Enter)
-    Raw(&'static str),
+    /// press Enter in the job's input line (the demo cannot press keys)
+    SendInput,
     AskQuit,
     Quit,
 }
@@ -380,17 +382,21 @@ impl Demo {
             // then the garage exits while the job keeps running
             vec![
                 (0.8, GuardJob),
-                (2.0, Shot("g1-password-prompt")),
-                (2.2, Type("secret1")),
-                (2.6, Shot("g2-password-dots")),
-                (2.8, Raw("\r")),
-                (3.6, Shot("g3-single-key")),
-                (3.8, Type("y")),
-                (5.2, Shot("g4-after-key")),
-                (5.4, AskQuit),
-                (5.9, Shot("g5-quit-refused")),
-                (6.1, DialogNo),
-                (6.4, Quit),
+                (2.0, Shot("g1-line-prompt")),
+                (2.2, Type("y")),
+                (2.6, Shot("g2-typed-in-box")),
+                (2.8, SendInput),
+                (3.6, Shot("g3-password-prompt")),
+                (3.8, Type("secret1")),
+                (4.2, Shot("g4-password-dots")),
+                (4.4, SendInput),
+                (5.2, Shot("g5-single-key")),
+                (5.4, Type("y")),
+                (6.8, Shot("g6-after-key")),
+                (7.0, AskQuit),
+                (7.5, Shot("g7-quit-refused")),
+                (7.7, DialogNo),
+                (8.0, Quit),
             ]
         } else if std::env::var("GARAGE_DEMO_HOLD").is_ok() {
             // hold-key stress test: hold Right, then Left, on the main menu and in Phone Doctor
@@ -584,12 +590,7 @@ impl App {
                     self.go(Nav::Push(Screen::Log));
                 }
                 DStep::Type(t) => self.chars.extend(t.chars()),
-                DStep::Raw(b) => {
-                    if let Some(j) = self.job.as_mut() {
-                        j.send_raw(b.as_bytes());
-                    }
-                    self.log_input.clear();
-                }
+                DStep::SendInput => self.footer_act(FAct::SendAnswer),
                 DStep::AskQuit => self.ask_quit(),
                 DStep::Note(t) => self.dialog = Some(Dialog::Message { text: t.into(), opened: now }),
                 DStep::OptDown => {
@@ -1176,67 +1177,86 @@ impl App {
         }
     }
 
-    /// Keys for a guarded job (the system update): every key goes straight
-    /// to it like in a real terminal, because arch-update reads single keys
-    /// and a stray Enter would answer its next question. At a password
-    /// prompt the input line only shows dots; the password itself is written
-    /// to the job and kept nowhere.
-    fn live_keys(&mut self, ctrl: bool) {
-        let secret = self.job.as_ref().map(|j| j.term.lock().unwrap().wants_password()).unwrap_or(false);
-        if !secret {
-            self.log_input.clear();
-        }
-        let mut out: Vec<u8> = Vec::new();
+    /// Keys for a running job. You always type in the input line under the
+    /// log; what happens to a key depends on what the job's terminal waits
+    /// for: a line (sent on Enter), a password (shown as dots, sent on Enter,
+    /// then wiped) or a single key (sent at once, so `arch-update`'s one-key
+    /// questions get exactly one key and no stray Enter).
+    fn job_keys(&mut self, ctrl: bool) {
+        let now = self.now();
+        let mode = self.job.as_mut().map(|j| j.tty_mode()).unwrap_or(TtyMode::Line);
+        self.tty_mode = mode;
+        let guarded = self.guarded_running();
         if ctrl && is_key_pressed(KeyCode::C) {
-            // Ctrl+C on an update goes through the "are you sure" question
             self.chars.clear();
+            if guarded {
+                // Ctrl+C on an update goes through the "are you sure" question
+                self.ask_stop();
+            } else if let Some(j) = self.job.as_mut() {
+                j.stop(now);
+            }
+            return;
+        }
+        if is_key_pressed(KeyCode::Escape) {
             self.ask_stop();
+            return;
+        }
+        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        if mode == TtyMode::Key {
+            let mut out: Vec<u8> = Vec::new();
+            for ch in std::mem::take(&mut self.chars) {
+                if !ch.is_control() && !ctrl {
+                    let mut b = [0u8; 4];
+                    out.extend(ch.encode_utf8(&mut b).as_bytes());
+                }
+            }
+            if self.rep_pressed(KeyCode::Backspace) {
+                out.push(0x7f);
+            }
+            if enter {
+                out.push(b'\r');
+            }
+            if !out.is_empty() {
+                if let Some(j) = self.job.as_mut() {
+                    j.send_raw(&out);
+                }
+                self.log_follow = true;
+                self.fx(Fx::Tick);
+            }
             return;
         }
         if ctrl && is_key_pressed(KeyCode::V) {
             if let Some(s) = mq_window::clipboard_get() {
-                let l = s.lines().next().unwrap_or("").to_string();
-                if secret {
-                    self.log_input.extend(l.chars().map(|_| '•'));
-                }
-                out.extend(l.as_bytes());
+                self.log_input.push_str(s.lines().next().unwrap_or(""));
             }
         }
         for ch in std::mem::take(&mut self.chars) {
             if !ch.is_control() && !ctrl {
-                let mut b = [0u8; 4];
-                out.extend(ch.encode_utf8(&mut b).as_bytes());
-                if secret {
-                    self.log_input.push('•');
-                }
+                self.log_input.push(ch);
             }
         }
         if self.rep_pressed(KeyCode::Backspace) {
-            out.push(0x7f);
             self.log_input.pop();
         }
-        if is_key_pressed(KeyCode::Tab) {
-            out.push(b'\t');
-        }
-        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-            out.push(b'\r');
-            self.log_input.clear();
-            self.log_follow = true;
-            self.fx(Fx::Tick);
-        }
-        if !out.is_empty() {
-            if let Some(j) = self.job.as_mut() {
-                j.send_raw(&out);
-            }
-            self.log_follow = true;
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            self.ask_stop();
+        if enter {
+            self.send_input();
         }
     }
 
+    /// Send the input line to the job (line + Enter) and wipe it.
+    fn send_input(&mut self) {
+        let mut line = std::mem::take(&mut self.log_input);
+        if let Some(j) = self.job.as_mut() {
+            j.send_line(&line);
+        }
+        // a password must not linger in memory
+        // SAFETY: zero bytes are valid UTF-8
+        unsafe { line.as_bytes_mut().fill(0) };
+        self.log_follow = true;
+        self.fx(Fx::Tick);
+    }
+
     fn log_input_keys(&mut self) {
-        let now = self.now();
         let running = self.job.as_ref().map(|j| j.running()).unwrap_or(false);
         let (.., rows) = self.log_geom_rows();
         let page = (rows as f32 - 2.0).max(1.0);
@@ -1277,41 +1297,8 @@ impl App {
             self.log_follow = true;
         }
 
-        let live = running && self.job.as_ref().map(|j| j.spec.guarded).unwrap_or(false);
-        if live {
-            self.live_keys(ctrl);
-        } else if running {
-            if ctrl && is_key_pressed(KeyCode::C) {
-                if let Some(j) = self.job.as_mut() {
-                    j.stop(now);
-                }
-                self.chars.clear();
-                return;
-            }
-            if ctrl && is_key_pressed(KeyCode::V) {
-                if let Some(s) = mq_window::clipboard_get() {
-                    self.log_input.push_str(s.lines().next().unwrap_or(""));
-                }
-            }
-            for ch in std::mem::take(&mut self.chars) {
-                if !ch.is_control() && !ctrl {
-                    self.log_input.push(ch);
-                }
-            }
-            if self.rep_pressed(KeyCode::Backspace) {
-                self.log_input.pop();
-            }
-            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-                let line = std::mem::take(&mut self.log_input);
-                if let Some(j) = self.job.as_mut() {
-                    j.send_line(&line);
-                }
-                self.log_follow = true;
-                self.fx(Fx::Tick);
-            }
-            if is_key_pressed(KeyCode::Escape) {
-                self.ask_stop();
-            }
+        if running {
+            self.job_keys(ctrl);
         } else {
             if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Backspace) {
                 self.back();
@@ -1874,32 +1861,30 @@ impl App {
             ui.line(ix + 10.0, iy2, ix + iw - 10.0, iy2, 1.0, Color::new(1.0, 1.0, 1.0, 0.15));
             ui.text_with(&ui.mono, "›", tx, iy2 + 27.0, size + 2.0, LIME, Align::Left);
             let px = tx + cw * 2.0;
-            let (guarded, secret) = self
-                .job
-                .as_ref()
-                .map(|j| (j.spec.guarded, j.spec.guarded && j.term.lock().unwrap().wants_password()))
-                .unwrap_or((false, false));
+            let mode = self.tty_mode;
+            let secret = mode == TtyMode::Secret;
             let hint = Color::new(0.6, 0.63, 0.64, 0.8);
-            if secret {
-                ui.text("PASSWORD", px, iy2 + 26.0, 18.0, AMBER, Align::Left);
-                let dx = px + ui.measure("PASSWORD", 18.0) + 14.0;
-                ui.text_with(&ui.mono, &self.log_input, dx, iy2 + 27.0, size, TXT, Align::Left);
-                if self.log_input.is_empty() {
-                    ui.text("hidden, sent straight to sudo, never saved; Enter when done", dx, iy2 + 26.0, 18.0, hint, Align::Left);
-                }
-            } else if guarded {
-                ui.text("keys go straight to the update, like in a terminal: answer its questions (Enter, y, n …)", px, iy2 + 26.0, 18.0, hint, Align::Left);
-            } else if self.log_input.is_empty() {
-                ui.text("type an answer for the script (y / n …) and press Enter", px, iy2 + 26.0, 18.0, hint, Align::Left);
-            } else {
-                ui.text_with(&ui.mono, &self.log_input, px, iy2 + 27.0, size, TXT, Align::Left);
-            }
-            let caret = if secret {
-                px + ui.measure("PASSWORD", 18.0) + 14.0 + self.log_input.chars().count() as f32 * cw
-            } else {
-                px + self.log_input.chars().count() as f32 * cw
+            let tag = match mode {
+                TtyMode::Secret => Some(("PASSWORD", AMBER)),
+                TtyMode::Key => Some(("ONE KEY", LIME)),
+                TtyMode::Line => None,
             };
-            if (!guarded || secret) && (now * 2.0).fract() < 0.55 {
+            let mut fx0 = px;
+            if let Some((t, c)) = tag {
+                ui.text(t, px, iy2 + 26.0, 18.0, c, Align::Left);
+                fx0 = px + ui.measure(t, 18.0) + 14.0;
+            }
+            let shown: String = if secret { "•".repeat(self.log_input.chars().count()) } else { self.log_input.clone() };
+            if mode == TtyMode::Key {
+                ui.text("the job waits for a single key: just press it (y, n, Enter …)", fx0, iy2 + 26.0, 18.0, hint, Align::Left);
+            } else if shown.is_empty() {
+                let h = if secret { "hidden, shown as dots, never saved; press Enter when done" } else { "type your answer here and press Enter" };
+                ui.text(h, fx0, iy2 + 26.0, 18.0, hint, Align::Left);
+            } else {
+                ui.text_with(&ui.mono, &shown, fx0, iy2 + 27.0, size, TXT, Align::Left);
+            }
+            let caret = fx0 + shown.chars().count() as f32 * cw;
+            if mode != TtyMode::Key && (now * 2.0).fract() < 0.55 {
                 ui.rect(caret, iy2 + 10.0, 2.0, size + 4.0, LIME);
             }
         }
@@ -2077,17 +2062,13 @@ impl App {
                 self.fx(Fx::Tick);
             }
             FAct::SendAnswer => {
-                let line = std::mem::take(&mut self.log_input);
-                if let Some(j) = self.job.as_mut() {
-                    if j.spec.guarded {
-                        // live keys already went out; the field only holds dots
+                if self.tty_mode == TtyMode::Key {
+                    if let Some(j) = self.job.as_mut() {
                         j.send_raw(b"\r");
-                    } else {
-                        j.send_line(&line);
                     }
+                } else {
+                    self.send_input();
                 }
-                self.log_follow = true;
-                self.fx(Fx::Tick);
             }
             FAct::Stop => self.ask_stop(),
             FAct::RunAgain => {
@@ -2417,6 +2398,7 @@ async fn main() {
         sfx: Sfx::new().await,
         scene: scene::Scene::new(),
         grab_last: None,
+        tty_mode: TtyMode::Line,
         dim: Spring::new(0.0),
         toast: None,
         picker: None,

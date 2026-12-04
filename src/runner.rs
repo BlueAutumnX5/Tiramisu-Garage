@@ -46,6 +46,18 @@ impl Phone {
     }
 }
 
+/// What the job's terminal is waiting for, read from its termios.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TtyMode {
+    /// normal line input (`read -r`, pacman's [Y/n]): type, then Enter
+    Line,
+    /// echo off with line input: a password prompt (sudo)
+    Secret,
+    /// non-canonical: a single-key question (`read -n 1`) or a full-screen
+    /// program; every key goes out as soon as it is pressed
+    Key,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum JobState {
     Running,
@@ -77,6 +89,8 @@ pub struct Job {
     files: Vec<PathBuf>,
     /// tells the tail thread the job has ended (read what is left, then stop)
     done: Arc<AtomicBool>,
+    /// the job's terminal (/dev/pts/N), found once it has started
+    pts: Option<PathBuf>,
     pub started: f64,
     pub ended: Option<f64>,
     pub state: JobState,
@@ -160,6 +174,7 @@ impl Job {
             stdin: None,
             files: Vec::new(),
             done: Arc::new(AtomicBool::new(false)),
+            pts: None,
             started: now,
             ended: None,
             state: JobState::Running,
@@ -307,6 +322,40 @@ impl Job {
         }
     }
 
+    /// Ask the job's pseudo-terminal what input it is waiting for. A
+    /// single-key `read -n 1` turns canonical mode off; sudo turns echo off.
+    pub fn tty_mode(&mut self) -> TtyMode {
+        if !self.running() {
+            return TtyMode::Line;
+        }
+        if self.pts.is_none() {
+            self.pts = self.child.as_ref().and_then(|c| find_pts(c.id()));
+        }
+        let Some(pts) = self.pts.as_ref() else { return TtyMode::Line };
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(pts.as_os_str().as_bytes()) else { return TtyMode::Line };
+        // SAFETY: plain open/tcgetattr/close on a terminal we own; O_NOCTTY so
+        // it never becomes anybody's controlling terminal
+        unsafe {
+            let fd = libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NOCTTY | libc::O_NONBLOCK);
+            if fd < 0 {
+                return TtyMode::Line;
+            }
+            let mut t: libc::termios = std::mem::zeroed();
+            let ok = libc::tcgetattr(fd, &mut t) == 0;
+            libc::close(fd);
+            if !ok {
+                TtyMode::Line
+            } else if t.c_lflag & libc::ICANON == 0 {
+                TtyMode::Key
+            } else if t.c_lflag & libc::ECHO == 0 {
+                TtyMode::Secret
+            } else {
+                TtyMode::Line
+            }
+        }
+    }
+
     pub fn elapsed(&self, now: f64) -> f64 {
         self.ended.unwrap_or(now) - self.started
     }
@@ -334,6 +383,15 @@ impl Drop for Job {
             let _ = std::fs::remove_file(f);
         }
     }
+}
+
+/// The terminal `script` gave its child: /proc/<script>/…/children, then
+/// that child's stdin link (/dev/pts/N).
+fn find_pts(script_pid: u32) -> Option<PathBuf> {
+    let kids = std::fs::read_to_string(format!("/proc/{script_pid}/task/{script_pid}/children")).ok()?;
+    let kid = kids.split_whitespace().next()?;
+    let link = std::fs::read_link(format!("/proc/{kid}/fd/0")).ok()?;
+    link.to_string_lossy().starts_with("/dev/pts/").then_some(link)
 }
 
 /// Where job FIFOs and output files live: private to this user.
